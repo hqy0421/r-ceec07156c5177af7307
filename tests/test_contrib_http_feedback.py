@@ -9,7 +9,13 @@ from typing import Any, Optional
 
 import pytest
 
-from pyresilience import RateLimiterConfig, RateLimitExceededError, llm_policy, resilient
+from pyresilience import (
+    RateLimiterConfig,
+    RateLimitExceededError,
+    RateLimitWindow,
+    llm_policy,
+    resilient,
+)
 from pyresilience.contrib.http import _parse_reset, rate_limit_feedback
 
 
@@ -160,6 +166,86 @@ class TestRateLimitFeedback:
     def test_max_pause_must_be_positive(self) -> None:
         with pytest.raises(ValueError, match="max_pause must be > 0"):
             rate_limit_feedback(max_pause=0)
+
+    def test_reset_header_attributes_the_report_to_a_window(self) -> None:
+        headers = {
+            "x-ratelimit-remaining-requests": "59",
+            "x-ratelimit-reset-requests": "30",
+        }
+        feedback = rate_limit_feedback()(FakeResponse(200, headers))
+        assert feedback is not None
+        assert feedback.retry_after is None
+        assert feedback.remaining == {"calls": 59.0}
+        assert feedback.windows is not None
+        window = feedback.windows["calls"]
+        assert isinstance(window, RateLimitWindow)
+        assert window.remaining == 59.0
+        assert window.retry_after is None
+        # The window identity is the absolute reset epoch, about 30s from now
+        assert time.time() + 29.0 < window.reset <= time.time() + 30.5
+
+    def test_exhausted_window_carries_its_own_pause(self) -> None:
+        headers = {
+            "x-ratelimit-remaining-requests": "0",
+            "x-ratelimit-reset-requests": "12",
+        }
+        feedback = rate_limit_feedback()(FakeResponse(200, headers))
+        assert feedback is not None
+        assert feedback.retry_after == 12.0
+        window = feedback.windows["calls"]
+        assert window.remaining == 0.0
+        assert window.retry_after == 12.0
+        assert time.time() + 11.0 < window.reset <= time.time() + 12.5
+
+    def test_reset_without_remaining_still_identifies_the_window(self) -> None:
+        feedback = rate_limit_feedback()(FakeResponse(200, {"x-ratelimit-reset-requests": "15"}))
+        assert feedback is not None
+        assert feedback.remaining is None
+        window = feedback.windows["calls"]
+        assert window.remaining is None
+        assert time.time() + 14.0 < window.reset <= time.time() + 15.5
+
+    def test_two_limits_get_two_window_reports(self) -> None:
+        headers = {
+            "x-ratelimit-remaining-requests": "59",
+            "x-ratelimit-reset-requests": "1s",
+            "x-ratelimit-remaining-tokens": "1500",
+            "x-ratelimit-reset-tokens": "6m0s",
+        }
+        feedback = rate_limit_feedback()(FakeResponse(200, headers))
+        assert feedback is not None
+        assert set(feedback.windows) == {"calls", "tokens"}
+        assert feedback.windows["tokens"].remaining == 1500.0
+        assert feedback.windows["tokens"].reset - time.time() == pytest.approx(360.0, abs=1.0)
+
+    def test_feedback_without_reset_has_no_window_identity(self) -> None:
+        feedback = rate_limit_feedback()(FakeResponse(200, {"x-ratelimit-remaining-requests": "5"}))
+        assert feedback is not None
+        assert feedback.windows is None
+        assert feedback.remaining == {"calls": 5.0}
+
+    def test_window_pause_is_capped_by_max_pause(self) -> None:
+        headers = {
+            "x-ratelimit-remaining-requests": "0",
+            "x-ratelimit-reset-requests": "120",
+        }
+        feedback = rate_limit_feedback(max_pause=5.0)(FakeResponse(200, headers))
+        assert feedback is not None
+        assert feedback.retry_after == 5.0
+        assert feedback.windows["calls"].retry_after == 5.0
+        # The window identity keeps the uncapped absolute reset epoch
+        assert time.time() + 119.0 < feedback.windows["calls"].reset
+
+
+class TestRateLimitWindowValidation:
+    def test_negative_retry_after_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="retry_after must be >= 0"):
+            RateLimitWindow(reset=time.time() + 10, remaining=1.0, retry_after=-1.0)
+
+    def test_defaults_leave_remaining_and_pause_unset(self) -> None:
+        window = RateLimitWindow(reset=time.time() + 10)
+        assert window.remaining is None
+        assert window.retry_after is None
 
 
 class TestParseReset:

@@ -46,6 +46,7 @@ Where each exception is raised by the library.
 | `BulkheadConfig` | `max_concurrent must be >= 1` |
 | `RateLimiterConfig` | `max_calls must be >= 1`; `period must be > 0`; `limit names must be unique` |
 | `RateLimit` | `max_units must be > 0`; `period must be > 0` |
+| `RateLimitWindow` | `retry_after must be >= 0` |
 | `SharedStateConfig` | `sync_interval must be >= 0`; a missing key (no `key`, no registry name) raises `shared_state needs a key: set SharedStateConfig.key` when parts are built |
 | `CacheConfig` | `max_size must be >= 1`; `ttl must be >= 0` |
 | `RetryBudgetConfig` | `max_retries must be >= 1`; `refill_rate must be > 0` |

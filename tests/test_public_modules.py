@@ -49,3 +49,15 @@ class TestLlmPolicyPublicReexport:
         import pyresilience
 
         assert "llm_policy" in pyresilience.__all__
+
+
+class TestRateLimitWindowPublicApi:
+    def test_import_from_root(self) -> None:
+        from pyresilience import RateLimitWindow
+
+        assert isinstance(RateLimitWindow(reset=1.0), RateLimitWindow)
+
+    def test_in_all(self) -> None:
+        import pyresilience
+
+        assert "RateLimitWindow" in pyresilience.__all__

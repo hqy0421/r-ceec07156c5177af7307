@@ -14,9 +14,10 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from pyresilience._types import PRIMARY_LIMIT_NAME
 
 if TYPE_CHECKING:
-    from pyresilience._types import RateLimiterConfig, RateLimitFeedback
+    from pyresilience._types import RateLimiterConfig, RateLimitFeedback, RateLimitWindow
 
 _monotonic = time.monotonic
+_wall = time.time
 _INF = float("inf")
 
 _logger = logging.getLogger("pyresilience")
@@ -25,7 +26,18 @@ _logger = logging.getLogger("pyresilience")
 class _Bucket:
     """One limit of a weighted limiter."""
 
-    __slots__ = ("actual_cost", "capacity", "cost", "name", "period", "rate", "tokens")
+    __slots__ = (
+        "actual_cost",
+        "capacity",
+        "cost",
+        "name",
+        "pause_until",
+        "period",
+        "rate",
+        "tokens",
+        "window_end",
+        "window_ttl",
+    )
 
     def __init__(
         self,
@@ -42,6 +54,12 @@ class _Bucket:
         self.tokens = capacity
         self.cost = cost
         self.actual_cost = actual_cost
+        # Server-feedback window attribution: wall-clock epoch of the window end,
+        # how long that end was still in the future when first seen, and the
+        # monotonic deadline of the window's pause. 0.0 means no report applied.
+        self.window_end = 0.0
+        self.window_ttl = 0.0
+        self.pause_until = 0.0
 
 
 class _LimiterCore:
@@ -129,8 +147,9 @@ class _LimiterCore:
         with self._lock:
             now = _monotonic()
             self._refill(now)
-            if now < self._pause_until:
-                return False, self._pause_until - now, "server feedback"
+            wait = self._pause_remaining(now)
+            if wait > 0.0:
+                return False, wait, "server feedback"
             wait = 0.0
             blocker = ""
             for bucket, cost in zip(self.buckets, costs):
@@ -146,6 +165,15 @@ class _LimiterCore:
             for bucket, cost in zip(self.buckets, costs):
                 bucket.tokens -= cost
             return True, 0.0, ""
+
+    def _pause_remaining(self, now: float) -> float:
+        """Longest pause still in force: the unattributed pause or any window pause."""
+        wait = self._pause_until - now
+        for bucket in self.buckets:
+            left = bucket.pause_until - now
+            if left > wait:
+                wait = left
+        return wait if wait > 0.0 else 0.0
 
     def give_back(self, costs: list[float]) -> None:
         """Return units taken by ``try_reserve`` (used when a shared window refuses)."""
@@ -223,19 +251,86 @@ class _LimiterCore:
                     tokens = bucket.tokens + delta
                     bucket.tokens = tokens if tokens < bucket.capacity else bucket.capacity
             if feedback is not None:
-                retry_after = feedback.retry_after
-                if retry_after is not None and retry_after > 0:
-                    until = now + retry_after
-                    if until > self._pause_until:
-                        self._pause_until = until
-                remaining = feedback.remaining
-                if remaining:
-                    for bucket in self.buckets:
-                        left = remaining.get(bucket.name)
-                        if left is not None and left < bucket.tokens:
-                            bucket.tokens = float(left)
+                self._apply_feedback(feedback, now, _wall())
 
         return deltas
+
+    def _apply_feedback(self, feedback: RateLimitFeedback, now: float, wall_now: float) -> None:
+        """Apply one server report. The caller holds the lock.
+
+        Window-attributed reports are scoped to the window named by its reset
+        epoch: a report for an ended window cannot touch the current one. Reports
+        without a window identity keep the conservative rules: lower a level or
+        extend a pause, never raise either.
+        """
+        # Unattributed pause (for example a bare Retry-After header): extend only
+        retry_after = feedback.retry_after
+        if retry_after is not None and retry_after > 0:
+            until = now + retry_after
+            if until > self._pause_until:
+                self._pause_until = until
+
+        windows = feedback.windows
+        windowed: set[str] = set()
+        if windows:
+            for bucket in self.buckets:
+                report = windows.get(bucket.name)
+                if report is not None:
+                    windowed.add(bucket.name)
+                    self._apply_window(bucket, report, now, wall_now)
+
+        remaining = feedback.remaining
+        if remaining:
+            for bucket in self.buckets:
+                # The window-attributed report already settled this limit; the
+                # plain duplicate could carry the same stale, unordered data
+                if bucket.name in windowed:
+                    continue
+                left = remaining.get(bucket.name)
+                if left is not None and left < bucket.tokens:
+                    bucket.tokens = float(left)
+
+    def _apply_window(
+        self, bucket: _Bucket, report: RateLimitWindow, now: float, wall_now: float
+    ) -> None:
+        """Apply one per-limit window report, rejecting reports for ended windows."""
+        reset = report.reset
+        # A window that has already ended cannot govern calls of the current one
+        ttl = reset - wall_now
+        if ttl <= 0:
+            return
+        if bucket.window_end:
+            # Both ends move forward with wall time, so comparing the remaining
+            # lifetimes cancels parse/clock drift between two reports of the same
+            # window (delta ~= 0); a real window change differs by about a period
+            ttl_delta = ttl - bucket.window_ttl
+            if ttl_delta < -bucket.period * 0.5:
+                # The report names an earlier window than the one already applied
+                return
+            if ttl_delta > bucket.period * 0.5:
+                # A new window owns this limit now: the previous window's pause
+                # ended with it and its quota is fully renewed, so start the new
+                # window from a full bucket before applying its report
+                bucket.pause_until = 0.0
+                bucket.tokens = bucket.capacity
+            # Same window, or a renewed one: remember the freshest identity
+            bucket.window_end = reset
+            bucket.window_ttl = ttl
+        else:
+            # First window report: accept the identity, never the level above
+            # what local accounting currently allows
+            bucket.window_end = reset
+            bucket.window_ttl = ttl
+        # Same-window reports merge on the lowest confirmed remaining level, so
+        # an out-of-order report cannot enlarge what a newer one confirmed
+        left = report.remaining
+        if left is not None and left < bucket.tokens:
+            bucket.tokens = float(left)
+        retry_after = report.retry_after
+        if retry_after is not None and retry_after > 0:
+            until = now + retry_after
+            if until > bucket.pause_until:
+                bucket.pause_until = until
 
     def levels(self) -> dict[str, float]:
         """Units currently available per limit."""
@@ -246,13 +341,15 @@ class _LimiterCore:
     def paused_for(self) -> float:
         """Seconds the limiter stays paused by server feedback (0.0 when not paused)."""
         with self._lock:
-            remaining = self._pause_until - _monotonic()
-            return remaining if remaining > 0 else 0.0
+            return self._pause_remaining(_monotonic())
 
     def reset(self) -> None:
         """Refill every limit and lift any pause."""
         with self._lock:
             for bucket in self.buckets:
                 bucket.tokens = bucket.capacity
+                bucket.pause_until = 0.0
+                bucket.window_end = 0.0
+                bucket.window_ttl = 0.0
             self._pause_until = 0.0
             self._last_refill = _monotonic()

@@ -31,7 +31,7 @@ import re
 import time
 from typing import Any, Callable, Optional, Sequence, Union
 
-from pyresilience._types import PRIMARY_LIMIT_NAME, RateLimitFeedback
+from pyresilience._types import PRIMARY_LIMIT_NAME, RateLimitFeedback, RateLimitWindow
 
 __all__ = ["rate_limit_feedback", "retry_after_delay", "retry_on_status"]
 
@@ -298,6 +298,9 @@ def rate_limit_feedback(
       ``anthropic-ratelimit-tokens-remaining``): lower the ``tokens_limit`` level.
     - When a remaining value is 0 and the matching reset header is present, pause
       until the reset.
+    - A matching reset header also attributes the report to its window
+      (``RateLimitFeedback.windows``): a late report for an ended window can no
+      longer lower the current window's level or extend its pause.
 
     Works duck-typed with requests, httpx and aiohttp responses and with plain
     dict headers. Unparseable or missing headers are ignored.
@@ -336,21 +339,38 @@ def rate_limit_feedback(
                     pause = delay
 
             remaining: dict[str, float] = {}
+            windows: dict[str, RateLimitWindow] = {}
             for limit_name, remaining_names, reset_names in sources:
                 left = _parse_number(_first_header(headers, remaining_names))
-                if left is None:
+                reset = _parse_reset(_first_header(headers, reset_names))
+                if left is None and reset is None:
                     continue
-                remaining[limit_name] = left
-                if left <= 0:
-                    reset = _parse_reset(_first_header(headers, reset_names))
-                    if reset is not None and reset > 0 and (pause is None or reset > pause):
-                        pause = reset
+                if left is not None:
+                    remaining[limit_name] = left
+                if reset is not None and reset > 0:
+                    # The absolute epoch identifies the window the report belongs
+                    # to, so a late response from an ended window is detectable
+                    window_pause = reset if left is not None and left <= 0 else None
+                    if window_pause is not None:
+                        if window_pause > max_pause:
+                            window_pause = max_pause
+                        if pause is None or window_pause > pause:
+                            pause = window_pause
+                    windows[limit_name] = RateLimitWindow(
+                        reset=time.time() + reset,
+                        remaining=left,
+                        retry_after=window_pause,
+                    )
 
-            if pause is None and not remaining:
+            if pause is None and not remaining and not windows:
                 return None
             if pause is not None and pause > max_pause:
                 pause = max_pause
-            return RateLimitFeedback(retry_after=pause, remaining=remaining or None)
+            return RateLimitFeedback(
+                retry_after=pause,
+                remaining=remaining or None,
+                windows=windows or None,
+            )
         except Exception:
             return None
 

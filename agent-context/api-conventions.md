@@ -62,7 +62,8 @@ Enumerated from `__all__` in `src/pyresilience/__init__.py` (46 entries).
 | `CacheConfig` | dataclass | `_types.py` |
 | `RetryBudgetConfig` | dataclass | `_types.py` |
 | `RateLimit` | dataclass: an additional limit (`max_units`, `period`, `name`, `cost`, `actual_cost`) | `_types.py` |
-| `RateLimitFeedback` | frozen dataclass: server report (`retry_after`, `remaining`) returned by `RateLimiterConfig.feedback` | `_types.py` |
+| `RateLimitFeedback` | frozen dataclass: server report (`retry_after`, `remaining`, `windows`) returned by `RateLimiterConfig.feedback` | `_types.py` |
+| `RateLimitWindow` | frozen dataclass: one window-attributed report (`reset` epoch, `remaining`, `retry_after`); `retry_after < 0` raises `ValueError` | `_types.py` |
 | `SharedStateConfig` | dataclass (`backend`, `key`, `sync_interval`, `fail_open`; method `sync_now()`) | `_types.py` |
 
 New config fields (all optional, defaults keep old behaviour):
@@ -74,6 +75,7 @@ New config fields (all optional, defaults keep old behaviour):
 | `RateLimiterConfig` | `cost`, `actual_cost` | units per call for the primary limit, and the real cost read from the result |
 | `RateLimiterConfig` | `limits` | extra `RateLimit`s enforced together with the primary limit |
 | `RateLimiterConfig` | `feedback` | callable returning `RateLimitFeedback` from each attempt's outcome |
+| `RateLimitFeedback` | `windows` | per-limit `RateLimitWindow` reports carrying their window's reset epoch, so stale windows cannot govern the current one |
 | `RateLimiterConfig` | `charge_retries` | debit every retry attempt against the limits |
 | `FallbackConfig` | `alternatives` | callables tried in order with the original arguments |
 | `FallbackConfig` | `cooldown`, `cooldown_threshold` | skip a failing target for `cooldown` seconds after N consecutive failures |

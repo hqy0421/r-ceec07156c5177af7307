@@ -127,8 +127,21 @@ Returned by a `feedback` function. Frozen dataclass.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `retry_after` | `Optional[float]` | `None` | Seconds during which no call should be sent; pauses the limiter |
-| `remaining` | `Optional[Mapping[str, float]]` | `None` | Limit name to units left on the server; lowers the local level, never raises it |
+| `retry_after` | `Optional[float]` | `None` | Seconds during which no call should be sent; pauses the limiter. Has no window identity, so it only extends an existing pause |
+| `remaining` | `Optional[Mapping[str, float]]` | `None` | Limit name to units left on the server; lowers the local level, never raises it. Ignored for a limit also named in `windows` |
+| `windows` | `Optional[Mapping[str, RateLimitWindow]]` | `None` | Limit name to the window the report belongs to; stale reports for an ended window cannot touch the current one |
+
+### `RateLimitWindow`
+
+One server-reported window, used inside `RateLimitFeedback.windows`. Frozen dataclass.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `reset` | `float` | required | Window end as an absolute epoch in seconds (wall clock); the window's identity |
+| `remaining` | `Optional[float]` | `None` | Units left in this window; lowers the local level, never raises it |
+| `retry_after` | `Optional[float]` | `None` | Seconds-from-the-report to pause the limit, scoped to this window |
+
+A report whose `reset` is already in the past is ignored. On a window change the previous window's pause is lifted and its quota renewed before the new report is applied. Several reports of the same open window merge on the lowest `remaining` and the longest `retry_after`. `retry_after < 0` raises `ValueError`.
 
 ### `CacheConfig`
 

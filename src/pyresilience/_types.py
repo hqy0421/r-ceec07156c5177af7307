@@ -280,19 +280,58 @@ class RateLimit:
 
 
 @dataclass(frozen=True)
+class RateLimitWindow:
+    """One server-reported rate-limit window.
+
+    Returned inside ``RateLimitFeedback.windows`` when the response identifies the
+    window a report belongs to. The absolute ``reset`` epoch is the window's
+    identity: a report whose window ended before one already applied is treated as
+    stale and cannot change the current window's level or pause.
+
+    Args:
+        reset: Window end as an absolute epoch in seconds (wall clock). Used only
+            to order reports, never as a timer by itself.
+        remaining: Units the server says are left in this window. The local level
+            of the named limit is lowered to this value when it is higher; it is
+            never raised.
+        retry_after: Optional seconds-from-the-report during which no call should
+            be sent for this limit. Pauses the limit, scoped to this window.
+    """
+
+    reset: float
+    remaining: Optional[float] = None
+    retry_after: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if self.retry_after is not None and self.retry_after < 0:
+            raise ValueError("retry_after must be >= 0")
+
+
+@dataclass(frozen=True)
 class RateLimitFeedback:
     """What the server reported about its own limits.
 
     Returned by ``RateLimiterConfig.feedback`` to steer the client-side limiter.
 
     Args:
-        retry_after: Seconds during which no call should be sent. Pauses the limiter.
+        retry_after: Seconds during which no call should be sent. Pauses the
+            limiter. Carries no window identity, so it is applied conservatively
+            (it only extends an existing pause) and must not be used for reports
+            that name a window; put those in ``windows``.
         remaining: Limit name -> units the server says are left. The local level of
-            that limit is lowered to this value when it is higher; it is never raised.
+            that limit is lowered to this value when it is higher; it is never
+            raised. Entries whose name also appears in ``windows`` are ignored in
+            favour of the window-attributed report.
+        windows: Limit name -> the :class:`RateLimitWindow` the report belongs to.
+            Reports are applied per window: a stale report for an ended window can
+            neither lower the current window's level nor extend its pause, while
+            several reports of the same window merge on the lowest remaining level
+            and the longest pause.
     """
 
     retry_after: Optional[float] = None
     remaining: Optional[Mapping[str, float]] = None
+    windows: Optional[Mapping[str, RateLimitWindow]] = None
 
 
 @dataclass

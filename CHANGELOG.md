@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Window-attributed rate-limit feedback: new `RateLimitWindow` dataclass and `RateLimitFeedback.windows` field. A feedback function can now name the server window a report belongs to (absolute reset epoch, per-limit remaining and pause). Reports for an ended window can no longer lower the current window's level, extend its pause or survive the window change; reports of the same open window merge on the lowest remaining level and the longest pause. `RateLimitFeedback.retry_after` and `remaining` keep their old, window-less behaviour.
+- `pyresilience.contrib.http.rate_limit_feedback()` now reads the `*-reset` headers for every limit (not only when the remaining value is 0) and returns window-attributed reports, so a late response from an ended rate-limit window cannot govern the next one.
+
 ## [0.5.0] - 2026-11-14
 
 ### Added

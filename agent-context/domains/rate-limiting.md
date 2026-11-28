@@ -21,7 +21,8 @@ For product framing see `../business-context.md`.
 - Acquire (`_LimiterCore.try_reserve`): a call takes its cost from every bucket or from none. Rejection returns the name of the blocking limit and the wait; `max_wait > 0` makes `reserve` loop with sleeps (`time.sleep` sync, `asyncio.sleep` async) until the deadline.
 - Cost: `cost(*args, **kwargs)` per limit, default 1 unit per call.
 - Reconcile: after a successful attempt, `actual_cost(result)` replaces the estimate; the difference is given back or charged (`_LimiterCore.observe`). `None` keeps the estimate.
-- Server feedback: `RateLimiterConfig.feedback(outcome)` returns `RateLimitFeedback(retry_after, remaining)`. `retry_after` pauses every acquisition; `remaining[name]` lowers a bucket level, never raises it. Both results and raised exceptions are observed.
+- Server feedback: `RateLimiterConfig.feedback(outcome)` returns `RateLimitFeedback(retry_after, remaining, windows)`. `retry_after` pauses every acquisition; `remaining[name]` lowers a bucket level, never raises it. Both results and raised exceptions are observed.
+- Window attribution (`windows: name -> RateLimitWindow(reset, remaining, retry_after)`): when the report names its window by the absolute reset epoch, `_LimiterCore._apply_window` applies it per bucket. A report whose reset is already in the past (or whose remaining lifetime is more than half a period shorter than the applied window's) is dropped. On a window change the bucket's window pause is lifted and its tokens reset to capacity before the new report applies; same-window reports merge on `min(remaining)` and `max(pause)`. Lifetime comparison (`reset - wall_now` vs the stored `window_ttl`) cancels wall-clock drift between same-window reports. Reports without a window keep the old conservative rules.
 - Retry charging: with `charge_retries=True`, each attempt after the first is debited without waiting (`bind` in `_WeightedRateLimiter`); otherwise capacity is taken once per call and retries cost nothing.
 - Rejection: the executor calls `_on_rate_limited(func_name, listeners, blocker)`: `RATE_LIMITED` event with detail `limit '<name>' exceeded`, then fallback if configured, else `RateLimitExceededError("Rate limit exceeded (<name>)")`.
 - Registry: sync and async executors of one registry name share one limiter (`_Parts.plain_limiter` or `_Parts.limiter_core`). The async plain limiter draws from the sync `RateLimiter` bucket via `AsyncRateLimiter(config, shared)`.
@@ -52,7 +53,7 @@ Not applicable.
 
 | File | Responsibility |
 |---|---|
-| `src/pyresilience/_types.py` | `RateLimit`, `RateLimitFeedback`, `RateLimiterConfig` and validation |
+| `src/pyresilience/_types.py` | `RateLimit`, `RateLimitWindow`, `RateLimitFeedback`, `RateLimiterConfig` and validation |
 | `src/pyresilience/_rate_limiter.py` | `RateLimiter` (adds `try_acquire`), `AsyncRateLimiter` (optional `shared` sync limiter) |
 | `src/pyresilience/_limiter_core.py` | `_Bucket`, `_LimiterCore`: `costs`, `try_reserve`, `give_back`, `charge`, `observe`, `levels`, `paused_for`, `reset` |
 | `src/pyresilience/_weighted_limiter.py` | `_WeightedRateLimiter`, `_AsyncWeightedRateLimiter`: `reserve`, `bind`, `levels`, `reset`; `_needs_weighted_limiter` |

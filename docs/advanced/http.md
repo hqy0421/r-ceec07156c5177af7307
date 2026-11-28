@@ -100,10 +100,17 @@ def ask_model(prompt: str):
 | `Retry-After` (seconds or HTTP-date) | Pause the limiter |
 | `x-ratelimit-remaining-requests`, `anthropic-ratelimit-requests-remaining`, `x-ratelimit-remaining`, `RateLimit-Remaining` | Lower the request limit to the reported value |
 | `x-ratelimit-remaining-tokens`, `anthropic-ratelimit-tokens-remaining` | Lower the token limit to the reported value |
-| matching `*-reset` header, when the remaining value is 0 | Pause until the reset |
+| matching `*-reset` header | Attribute the report to its window (`RateLimitFeedback.windows`); when the remaining value is 0, also pause until the reset |
 
 Reset values may be seconds from now, an epoch timestamp, a duration such as `6m0s` or `20ms`,
 an RFC 3339 timestamp or an HTTP-date.
+
+Window attribution keeps a late response honest: when the matching `*-reset` header is present,
+the report carries the window's absolute reset time. A response that reaches the client after its
+window ended can no longer lower the current window's level or extend its pause, while several
+responses of the same open window merge on the lowest remaining value and the longest pause.
+Without a reset header the report has no window identity and is applied conservatively (lower a
+level, extend a pause, never raise a level).
 
 | Parameter | Default | Description |
 |---|---|---|

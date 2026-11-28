@@ -227,6 +227,31 @@ What the limiter does with the report:
 
 A level is only ever lowered by feedback, never raised. You can write your own function returning a `RateLimitFeedback(retry_after=..., remaining={...})`.
 
+#### Window attribution
+
+When a report names its window, it is applied to that window alone instead of to whatever window happens to be current when the response arrives. This matters when responses are delayed: the server may already have announced a new window (full quota, no pause) before the previous window's last response returns with its zero balance and reset.
+
+Return a `RateLimitWindow` per limit in `RateLimitFeedback.windows`, identified by the absolute reset epoch:
+
+```python
+from pyresilience import RateLimitFeedback, RateLimitWindow
+
+def feedback(response):
+    return RateLimitFeedback(windows={
+        "calls": RateLimitWindow(
+            reset=response.headers["x-ratelimit-reset-epoch"],
+            remaining=float(response.headers["x-ratelimit-remaining-requests"]),
+        ),
+    })
+```
+
+- A report whose window has already ended is ignored: it can neither lower the current window's level nor extend its pause.
+- When a new window starts, the previous window's pause is lifted and its quota renewed before the new report applies.
+- Several reports of the same open window merge on the lowest remaining level and the longest pause.
+- Reports without a window (`retry_after`, plain `remaining`) keep the conservative rules: they only lower a level or extend a pause, and are never used to raise one.
+
+`rate_limit_feedback()` fills `windows` automatically whenever a `*-reset` header is present.
+
 `rate_limit_feedback()` reads the headers from `result.headers`, or from `exc.response.headers` for a raised error. Parsed result objects of LLM SDKs usually carry no headers, so with those the limiter only learns from errors unless the function returns the SDK's raw response.
 
 ### Charging Retries

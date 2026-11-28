@@ -27,7 +27,7 @@ All three names are in the module `__all__`. `llm_policy` (in `_presets.py`) com
 |---|---|---|
 | `retry_on_status`, `retry_after_delay`, `rate_limit_feedback` | none (stdlib) | none |
 
-`rate_limit_feedback(*, calls_limit="calls", tokens_limit="tokens", max_pause=60.0)` returns a `RateLimiterConfig.feedback` callable. It reads `Retry-After`, `x-ratelimit-remaining-requests`, `anthropic-ratelimit-requests-remaining`, `x-ratelimit-remaining`, `RateLimit-Remaining`, the token equivalents and the matching reset headers, from a response or the response attached to an exception. It returns `None` on anything missing or unparseable. `max_pause <= 0` raises `ValueError`. Limiter side: `../domains/rate-limiting.md`.
+`rate_limit_feedback(*, calls_limit="calls", tokens_limit="tokens", max_pause=60.0)` returns a `RateLimiterConfig.feedback` callable. It reads `Retry-After`, `x-ratelimit-remaining-requests`, `anthropic-ratelimit-requests-remaining`, `x-ratelimit-remaining`, `RateLimit-Remaining`, the token equivalents and the matching reset headers, from a response or the response attached to an exception. It returns `None` on anything missing or unparseable. `max_pause <= 0` raises `ValueError`. When a `*-reset` header parses, the report for that limit is returned in `RateLimitFeedback.windows` as a `RateLimitWindow` keyed by the absolute reset epoch (including a per-window pause when remaining is 0); a reset header without a remaining header still produces a window entry. Limiter side: `../domains/rate-limiting.md`.
 
 <!-- /agent-updatable -->
 
